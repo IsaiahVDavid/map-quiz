@@ -54,7 +54,7 @@ function homeView(root) {
       h('footer', { class: 'muted' },
         'Map: Natural Earth. Cities: ',
         h('a', { href: 'https://www.geonames.org/' }, 'GeoNames'), ' (CC BY 4.0). Countries: ',
-        h('a', { href: 'https://github.com/mledoze/countries' }, 'mledoze/countries'), ' (ODbL).')));
+        h('a', { href: 'https://github.com/mledoze/countries' }, 'mledoze/countries'), ' (ODbL). Dotted sea zones are approximate, not official borders.')));
 }
 
 /** What someone sees when they open a shared link. quiz is null if the link is broken. */

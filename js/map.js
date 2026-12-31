@@ -1,35 +1,13 @@
-// The zoomable world map. Countries are shapes; small countries and cities are
-// pins that keep their size on screen while you zoom. Small island regions get
-// close-up boxes along the bottom that move with the map.
+// The zoomable world map, with small close-up maps of island regions under it.
+// Countries are shapes; small countries and cities are pins that keep their
+// size on screen. Island countries also have a dotted outline of their sea zone.
+// Sizes and areas of the small maps are set in config.js.
 
 const SHAPES = topojson.feature(GEO.atlas, GEO.atlas.objects.countries).features;
 
-// Each box covers west→east and south→north (east may cross the date line).
-// reach, reachNorth: how far the box may stretch when a quiz has places out there.
-// alsoPin: countries big enough to be shapes on the world map, but whose
-// islands are still too thin to click comfortably.
-// side: which bottom corner of the map the box goes in.
-// minScale: pixels per degree below which its pins would run together.
-const INSETS = [
-  {
-    name: 'Pacific Islands', west: 130, east: 194, south: -24, north: 14,
-    reach: 215, reachNorth: 24, alsoPin: ['FJ', 'VU', 'SB', 'NC'], side: 'right', minScale: 2.2,
-  },
-  {
-    name: 'Caribbean', west: -65.2, east: -58.8, south: 9.9, north: 19.8,
-    reach: -58.8, reachNorth: 19.8, alsoPin: [], side: 'left', minScale: 11,
-  },
-];
-// Zoomed in this far, the real islands are as easy to click as the boxes, so
-// the boxes make way for normal pins.
-const BOX_MAX_ZOOM = 6;
-const BOX_MAX_HEIGHT = 260, BOX_GOOD_HEIGHT = 180;
-const WORLD_MIN_SHARE = 0.88; // the world never shrinks below this to fit the boxes
-const EDGE = 8;
-
-const degreesEast = (area, lon) => (((lon - area.west) % 360) + 360) % 360;
 function isInside(area, { lat, lon }) {
-  return degreesEast(area, lon) <= area.reach - area.west && lat >= area.south && lat <= area.reachNorth;
+  const fromWest = (((lon - area.west) % 360) + 360) % 360;
+  return fromWest <= area.east - area.west && lat >= area.south && lat <= area.north;
 }
 
 const ViewLock = {
@@ -57,7 +35,10 @@ function createLayer(parent, projection, label) {
   const land = svg.append('g');
   const pinGroup = svg.append('g');
   const ring = svg.append('circle').attr('class', 'ring').attr('r', 15).attr('display', 'none');
-  const shapes = land.selectAll('path').data(SHAPES).join('path')
+  // Sea zones go underneath, so land is always on top.
+  const zones = land.append('g').selectAll('path').data(GEO.zones).join('path')
+    .attr('class', 'zone').attr('data-id', (d) => d.id);
+  const shapes = land.append('g').selectAll('path').data(SHAPES).join('path')
     .attr('class', 'land').attr('data-id', (d) => d.id || null);
   let circles = pinGroup.selectAll('circle');
   let pins = [];
@@ -76,7 +57,7 @@ function createLayer(parent, projection, label) {
     screen({ lon, lat }) {
       return layer.transform.apply(projection([lon, lat]));
     },
-    drawShapes() { shapes.attr('d', path); },
+    drawShapes() { zones.attr('d', path); shapes.attr('d', path); },
     setPins(list) {
       // Countries first so that a city at the same spot is drawn on top.
       pins = [...list].sort((a, b) => (a.type === 'city') - (b.type === 'city'));
@@ -94,6 +75,7 @@ function createLayer(parent, projection, label) {
       layer.ring(ringed);
     },
     paint(stateOf) {
+      zones.attr('class', (d) => `zone ${stateOf(d.id) || ''}`);
       shapes.attr('class', (d) => `land ${(d.id && stateOf(d.id)) || ''}`);
       circles.attr('class', (d) => `pin ${d.type} ${stateOf(d.id) || ''}`);
     },
@@ -137,7 +119,8 @@ function createLayer(parent, projection, label) {
  */
 function createMap(container, { onPick, tooltip, onMove = () => {} }) {
   const worldBox = h('div', { class: 'world' });
-  container.append(worldBox);
+  const minimapRow = h('div', { class: 'minimaps' });
+  container.append(worldBox, minimapRow);
   const view = d3.select(worldBox);
 
   const projection = d3.geoNaturalEarth1();
@@ -150,67 +133,40 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
   let width = 0, height = 0;
   let locked = ViewLock.get();
 
-  // ---- Island boxes ----
+  // ---- Small maps ----
 
-  const insets = INSETS.map((area) => {
-    const insetProjection = d3.geoMercator();
+  const insets = MAP_SETTINGS.minimaps.map((area) => {
+    const insetProjection = d3.geoMercator().rotate([-(area.west + area.east) / 2, 0]);
+    const corners = {
+      type: 'MultiPoint',
+      coordinates: [[area.west, area.south], [area.east, area.north]],
+    };
     const box = h('div', { class: 'inset', hidden: true }, h('span', {}, area.name));
-    worldBox.append(box);
+    minimapRow.append(box);
     const layer = createLayer(box, insetProjection, `Close-up of the ${area.name}`);
     layer.baseRadius = 1;
-    let corners;
-    const inset = {
+    return {
       area, box, layer,
-      used: false,
-      aspect: 1,
-      east: area.east,
-      north: area.north,
-      rect: null, // { x, y, w, h } on the unzoomed map, or null if there's no room
-      /** Only stretch as far as this quiz needs, so the islands are drawn bigger. */
-      fitTo(pins) {
-        const furthest = d3.max(pins, (p) => degreesEast(area, p.lon)) ?? 0;
-        inset.east = Math.min(area.reach, Math.max(area.east, area.west + furthest + 5));
-        const top = d3.max(pins, (p) => p.lat) ?? area.south;
-        inset.north = Math.min(area.reachNorth, Math.max(area.north, top + 6));
-        corners = {
-          type: 'MultiPoint',
-          coordinates: [[area.west, area.south], [inset.east, inset.north]],
-        };
-        insetProjection.clipExtent(null).rotate([-(area.west + inset.east) / 2, 0]);
-        const [[x0, y0], [x1, y1]] = layer.path.bounds(corners);
-        inset.aspect = (x1 - x0) / (y1 - y0);
-        if (inset.rect) inset.draw();
-      },
-      draw() {
-        const { w, h: tall } = inset.rect;
-        insetProjection.clipExtent(null).fitSize([w, tall], corners)
-          .clipExtent([[-5, -5], [w + 5, tall + 5]]);
-        layer.drawShapes();
-      },
-      /** Follow the world map as it zooms and pans. */
-      follow({ k, x, y }) {
-        const { rect } = inset;
-        box.hidden = !rect || !inset.used || k >= BOX_MAX_ZOOM;
-        if (box.hidden) return;
-        const w = rect.w * k, tall = rect.h * k;
-        box.style.left = `${rect.x * k + x}px`;
-        box.style.top = `${rect.y * k + y}px`;
+      used: false, // whether the quiz has places here
+      draw(scale) {
+        const w = Math.round(area.width * scale), tall = Math.round(area.height * scale);
         box.style.width = `${w}px`;
         box.style.height = `${tall}px`;
         layer.svg.attr('viewBox', `0 0 ${w} ${tall}`);
-        layer.transform = d3.zoomIdentity.scale(k);
+        insetProjection.clipExtent(null).fitSize([w, tall], corners)
+          .clipExtent([[-5, -5], [w + 5, tall + 5]]);
+        layer.drawShapes();
         layer.move();
       },
     };
-    inset.fitTo([]);
-    return inset;
   });
   const insetOf = (place) =>
     insets.find((i) => !i.box.hidden && i.layer.pins.some((p) => p.id === place.id));
 
   function setWorldPins() {
-    // Islands shown in a box don't need a crowded pin on the main map as well.
-    world.setPins(places.filter((p) => p.pin && !insetOf(p)));
+    // Until you zoom in, islands in a small map don't get a crowded pin here too.
+    const far = world.transform.k < MAP_SETTINGS.islandPinsZoom;
+    world.setPins(places.filter((p) => p.pin && !(far && insetOf(p))));
     world.paint(stateOf);
     drawRing();
   }
@@ -220,50 +176,23 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
     for (const i of insets) i.layer.ring(i === inset ? ringedPlace : null);
   }
 
-  /** Fit the world on screen, with the island boxes in the bottom corners. */
-  function placeWorld(used) {
-    const fit = (top, bottom) => projection.fitExtent([[EDGE, top], [width - EDGE, bottom]], frame);
-    const yOf = (lat) => projection([0, lat])[1];
-    for (const i of insets) i.rect = null;
-    fit(EDGE, height - EDGE);
-    if (!used.length) return;
-
-    const aspects = d3.sum(used, (i) => i.aspect);
-    const biggest = Math.min(BOX_MAX_HEIGHT, (width - EDGE * (used.length + 1)) / aspects);
-    const full = yOf(-57) - yOf(84);
-
-    // How far up the map each box may rise without covering land: the left one
-    // into the empty South Pacific, the right one up to New Zealand. On narrow
-    // screens a box can reach South America, and then has to stay below it.
-    const leftOf = (i, tall) => (i.area.side === 'left' ? EDGE : width - EDGE - i.aspect * tall);
-    const ceilingOf = (i) => {
-      const left = leftOf(i, biggest);
-      const meetsLand = left < projection([-60, -50])[0]
-        && left + i.aspect * biggest > projection([-82, -20])[0];
-      if (meetsLand) return -57;
-      return i.area.side === 'left' ? -12 : -48;
-    };
-    const boxes = used.map((i) => ({ i, share: (yOf(ceilingOf(i)) - yOf(84)) / full }));
-    const lowest = d3.max(boxes, (b) => b.share);
-
-    // Shrink the world a little if that's what it takes, but never by much.
-    const room = height - EDGE * 3;
-    const wanted = Math.min(biggest, BOX_GOOD_HEIGHT);
-    const world = Math.max(full * WORLD_MIN_SHARE, Math.min(full, (room - wanted) / lowest));
-    const lowestTall = Math.min(biggest, room - world * lowest);
-    for (const b of boxes) {
-      b.tall = Math.min(biggest, room - world * b.share, Math.max(lowestTall, BOX_GOOD_HEIGHT));
-    }
-    const readable = boxes.every(({ i, tall }) =>
-      (i.aspect * tall) / (i.east - i.area.west) >= i.area.minScale);
-    if (!readable) return; // too small to help, so the islands keep normal pins
-
-    // Any height left over is split above and below.
-    const spare = Math.max(0, (room - world * lowest - lowestTall) / 2);
-    fit(EDGE + spare, EDGE + spare + world);
-    for (const { i, tall } of boxes) {
-      i.rect = { x: leftOf(i, tall), y: height - EDGE - spare - tall, w: i.aspect * tall, h: tall };
-    }
+  /** Show the small maps this quiz needs, at their set size if the window allows. */
+  function placeMinimaps(boxWidth, boxHeight) {
+    const { gap, stackBelowWidth, minimapMaxShare, minimapMaxShareStacked } = MAP_SETTINGS;
+    const used = insets.filter((i) => i.used);
+    const stacked = boxWidth < stackBelowWidth;
+    const gaps = gap * (used.length + 1);
+    const widths = used.map((i) => i.area.width), heights = used.map((i) => i.area.height);
+    const scale = Math.min(1, ...(stacked
+      ? [(boxWidth - gap * 2) / d3.max(widths), (boxHeight * minimapMaxShareStacked - gaps) / d3.sum(heights)]
+      : [(boxWidth - gaps) / d3.sum(widths), (boxHeight * minimapMaxShare - gap * 2) / d3.max(heights)]));
+    // Too small to help (say, a phone with its keyboard open): use normal pins.
+    const show = used.length > 0 && scale > 0.38;
+    minimapRow.hidden = !show;
+    minimapRow.classList.toggle('stacked', stacked);
+    minimapRow.style.gap = minimapRow.style.padding = `${gap}px`;
+    for (const i of insets) i.box.hidden = !show || !i.used;
+    if (show) for (const i of used) i.draw(scale);
   }
 
   // ---- Zoom and layout ----
@@ -272,9 +201,9 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
     .filter((event) => !locked && !event.button && (!event.ctrlKey || event.type === 'wheel')
       && !event.target.closest('.zoom'))
     .on('zoom', (event) => {
-      const crossed = (world.transform.k < BOX_MAX_ZOOM) !== (event.transform.k < BOX_MAX_ZOOM);
+      const { islandPinsZoom } = MAP_SETTINGS;
+      const crossed = (world.transform.k < islandPinsZoom) !== (event.transform.k < islandPinsZoom);
       world.transform = event.transform;
-      for (const i of insets) i.follow(world.transform);
       world.move();
       if (crossed) setWorldPins();
       tip.classed('show', false);
@@ -288,14 +217,12 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
     // Keep looking at the same spot when the window changes size.
     const center = width && world.transform.k > 1
       ? projection.invert(world.transform.invert([width / 2, height / 2])) : null;
-    ({ width, height } = box);
 
-    const used = insets.filter((i) => i.used);
+    placeMinimaps(box.width, box.height);
+    ({ width, height } = worldBox.getBoundingClientRect());
     world.svg.attr('viewBox', `0 0 ${width} ${height}`);
-    placeWorld(used);
+    projection.fitExtent([[8, 8], [width - 8, height - 4]], frame);
     world.drawShapes();
-    for (const i of used) if (i.rect) i.draw();
-    for (const i of insets) i.follow(world.transform);
     setWorldPins();
 
     zoom.extent([[0, 0], [width, height]])
@@ -344,31 +271,27 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  /** Where a place is drawn right now, in a box if it has one. */
+  /** Where a place is drawn right now, in a small map if it has one. */
   function screenOf(place) {
     const inset = insetOf(place);
     if (!inset) return world.screen(place);
     const [x, y] = inset.layer.screen(place);
-    const [left, top] = world.transform.apply([inset.rect.x, inset.rect.y]);
-    return [left + x, top + y];
+    const from = inset.box.getBoundingClientRect(), to = container.getBoundingClientRect();
+    return [from.left - to.left + x, from.top - to.top + y];
   }
 
   /** Bring a place into view. Returns how long the move takes, in ms. */
   function focus(place, closeUp = false) {
-    if (locked) return 0;
-    const inset = insetOf(place);
-    const [sx, sy] = screenOf(place);
+    if (locked || insetOf(place)) return 0;
+    const [sx, sy] = world.screen(place);
     const visible = sx > 30 && sy > 30 && sx < width - 30 && sy < height - 30;
-    const [mx, my] = world.transform.invert([sx, sy]);
-    const behindBox = !inset && insets.some(({ box, rect }) => !box.hidden
-      && mx > rect.x && mx < rect.x + rect.w && my > rect.y && my < rect.y + rect.h);
-    if (visible && !behindBox && (inset || !closeUp)) return 0;
-    const goCloser = !inset && (closeUp || behindBox);
-    const k = goCloser ? Math.max(world.transform.k, BOX_MAX_ZOOM) : world.transform.k;
+    if (visible && !closeUp) return 0;
+    const [x, y] = projection([place.lon, place.lat]);
+    const k = closeUp ? Math.max(world.transform.k, 5) : world.transform.k;
     const time = calm ? 0 : 500;
     view.transition().duration(time).call(
       zoom.transform,
-      d3.zoomIdentity.translate(width / 2, height / 2).scale(k).translate(-mx, -my)
+      d3.zoomIdentity.translate(width / 2, height / 2).scale(k).translate(-x, -y)
     );
     return time;
   }
@@ -400,12 +323,10 @@ function createMap(container, { onPick, tooltip, onMove = () => {} }) {
       places = list;
       let changed = false;
       for (const i of insets) {
-        const pins = list.filter((p) => isInside(i.area, p) && (p.pin || i.area.alsoPin.includes(p.id)));
-        const before = `${i.used} ${i.aspect}`;
+        const pins = list.filter((p) => isInside(i.area, p) && (p.pin || i.area.extraPins.includes(p.id)));
+        if (i.used !== pins.length > 0) changed = true;
         i.used = pins.length > 0;
-        i.fitTo(pins);
         i.layer.setPins(pins);
-        if (before !== `${i.used} ${i.aspect}`) changed = true;
       }
       if (changed) layout();
       else setWorldPins();
