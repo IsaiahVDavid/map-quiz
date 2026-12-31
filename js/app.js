@@ -1,13 +1,31 @@
 // Home page and page switching. Pages live at #/, #/edit/<id>, #/play/<id>/<mode>
 // and #/share/<quiz packed into text>/<mode>.
 
-function playButtons(quiz, base = `#/play/${quiz.id}`) {
-  const ready = quiz.items.length > 0;
-  const link = (mode, label, className) => (ready
-    ? h('a', { class: className, href: `${base}/${mode}` }, label)
-    : h('button', { class: className, disabled: true }, label));
-  return Object.entries(MODES).map(([mode, label]) =>
-    link(mode, label, mode === 'click' ? 'button primary' : 'button'));
+const LastMode = {
+  KEY: 'map-quiz.mode',
+  get() {
+    try {
+      const mode = localStorage.getItem(this.KEY);
+      return Object.hasOwn(MODES, mode) ? mode : 'click';
+    } catch { return 'click'; }
+  },
+  set(mode) { try { localStorage.setItem(this.KEY, mode); } catch { /* just not remembered */ } },
+};
+
+/** A dropdown of game modes and a Play button. The last mode used is preselected. */
+function playControls(quiz, base = `#/play/${quiz.id}`) {
+  const last = LastMode.get();
+  const select = h('select', { 'aria-label': 'Game mode' },
+    Object.entries(MODES).map(([mode, label]) =>
+      h('option', { value: mode, selected: mode === last }, label)));
+  const play = h('button', {
+    class: 'primary', disabled: !quiz.items.length,
+    onclick: () => {
+      LastMode.set(select.value);
+      location.hash = `${base}/${select.value}`;
+    },
+  }, 'Play');
+  return [select, play];
 }
 
 function homeView(root) {
@@ -16,7 +34,7 @@ function homeView(root) {
       h('h3', {}, quiz.name || 'Untitled quiz'),
       h('p', { class: 'muted' }, describeQuiz(quiz) + (Quizzes.isEdited(quiz.id) ? ' · edited' : ''))),
     h('div', { class: 'actions' },
-      ...playButtons(quiz),
+      ...playControls(quiz),
       h('a', { class: 'button', href: `#/edit/${quiz.id}` }, 'Edit'),
       h('button', { disabled: !quiz.items.length, onclick: () => shareDialog(quiz) }, 'Share')));
 
@@ -51,7 +69,7 @@ function sharedView(root, quiz, base) {
         h('p', { class: 'muted' }, 'Someone shared a quiz with you'),
         h('h1', {}, quiz.name || 'Untitled quiz'),
         h('p', { class: 'muted' }, describeQuiz(quiz)),
-        h('div', { class: 'actions' }, playButtons(quiz, base)),
+        h('div', { class: 'actions' }, playControls(quiz, base)),
         h('p', {}, h('button', { class: 'link', onclick: saveCopy }, 'Save a copy to edit')),
       ]
     : [

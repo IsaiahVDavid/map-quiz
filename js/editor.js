@@ -9,7 +9,8 @@ function editorView(root, quiz) {
   const list = h('ul', { class: 'places' });
   const count = h('p', { class: 'muted count' });
   const results = h('ul', { class: 'results' });
-  const playLinks = h('div', { class: 'actions' });
+  const [modeSelect, playButton] = playControls(quiz);
+  const playLinks = h('div', { class: 'actions' }, modeSelect, playButton);
   const resetSlot = h('div', { class: 'reset' });
 
   const find = (id) => quiz.items.find((i) => i.id === id);
@@ -21,7 +22,7 @@ function editorView(root, quiz) {
 
   function refreshSummary() {
     count.textContent = describeQuiz(quiz);
-    playLinks.replaceChildren(...playButtons(quiz));
+    playButton.disabled = !quiz.items.length;
     resetSlot.replaceChildren(h('button', {
       class: 'link', disabled: !quiz.items.length, onclick: () => shareDialog(quiz),
     }, 'Share quiz'), preset
